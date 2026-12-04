@@ -1,0 +1,19 @@
+{
+  "name": "doom-meter-dsh",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Injects 用户彻底怒了 mood snapshots and pending anger changes into DeepSeek Harness turns",
+  "exports": {
+    ".": "./index.js"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

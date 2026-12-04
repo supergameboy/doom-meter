@@ -1,0 +1,30 @@
+[package]
+name = "doom-meter-setup"
+version = "0.1.0"
+edition = "2021"
+description = "用户彻底怒了 - Trae MCP / Hook 一键配置工具"
+
+[lib]
+name = "doom_meter_setup"
+path = "src/lib.rs"
+
+[[bin]]
+name = "doom-meter-setup"
+path = "src/main.rs"
+
+[[bin]]
+name = "doom-meter-setup-gui"
+path = "src/bin/gui.rs"
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+eframe = { version = "0.32", default-features = false, features = [
+    "glow",
+    "default_fonts",
+] }
+sysinfo = { version = "0.37", default-features = false, features = ["system"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

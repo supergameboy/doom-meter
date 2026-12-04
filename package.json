@@ -1,0 +1,7 @@
+{
+  "name": "doom-meter",
+  "productName": "用户彻底怒了",
+  "version": "0.1.0",
+  "private": true,
+  "description": "用户彻底怒了 — Doomguy 怒气挂件（原生 Rust 版）"
+}
