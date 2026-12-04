@@ -12,6 +12,10 @@
 
 ## 安装与运行
 
+预编译版本（无需 Rust）：从 [Releases](https://github.com/supergameboy/doom-meter/releases) 下载 `doom-meter.exe` 直接运行；安装器 `doom-meter-setup-gui.exe` / `doom-meter-setup.exe` 同样在 Release 里。
+
+从源码构建：
+
 ```powershell
 cd app-rust
 cargo build --release
@@ -24,7 +28,7 @@ cargo build --release
 
 ```powershell
 cd app-rust
-cargo test --lib        # 127 条单元/协议测试
+cargo test --lib        # 134 条单元/协议测试
 cargo clippy --all-targets
 ```
 
@@ -50,7 +54,7 @@ cargo clippy --all-targets
 
 边车由 MCP 客户端拉起，只读状态文件，不依赖挂件进程。
 
-客户端配置（把 `<项目绝对路径>` 换成实际路径）：
+客户端配置（把 `<项目绝对路径>` 换成实际路径；用 Release 里的 exe 时把 `command` 换成它的实际路径）：
 
 ```json
 {
@@ -81,10 +85,10 @@ cargo clippy --all-targets
 
 MCP 无法强制模型主动调用工具，最稳的办法是 Trae 的 `UserPromptSubmit` Hook。
 
-图形界面（推荐）：双击 `tools\doom-meter-setup-gui.exe`。它同时是启动器——安装 Trae / dsh 集成、直接拉起挂件、一键卸载。
+图形界面（推荐）：从 [Releases](https://github.com/supergameboy/doom-meter/releases) 下载 `doom-meter-setup-gui.exe` 后双击运行。它同时是启动器——安装 Trae / dsh 集成、直接拉起挂件、一键卸载。
 
 ```powershell
-tools\doom-meter-setup-gui.exe        # 深色界面：安装 / 启动 / 卸载 / 检查状态，日志直接显示
+.\doom-meter-setup-gui.exe        # 深色界面：安装 / 启动 / 卸载 / 检查状态，日志直接显示
 ```
 
 - 「安装」把配置写到勾选的客户端（可多选：Trae CN / Trae 国际版 / DeepSeek Harness）；「启动」运行 `app-rust\target\release\doom-meter.exe`（需先 `cargo build --release`），挂件已在跑时只聚焦已有窗口。
@@ -93,15 +97,15 @@ tools\doom-meter-setup-gui.exe        # 深色界面：安装 / 启动 / 卸载 
 - 待推送队列由挂件写入 `%APPDATA%\用户彻底怒了\pending\`，一次人工操作一个文件；hook 用 rename 原子领取，多个事件并发也不会重复推送。
 - 「卸载」会先弹确认框，确认后依次：结束挂件进程 → 删除 `%APPDATA%\用户彻底怒了`（配置、怒气历史、日志）→ 移除三个客户端的 MCP / Hook / 脚本。数据删除不可恢复；命令行 `uninstall` 只移除配置，不动数据。
 
-命令行（只处理配置，不启动挂件、不删数据）：
+命令行（只处理配置，不启动挂件、不删数据；把 `doom-meter-setup.exe` 换成下载或构建出的实际路径）：
 
 ```powershell
-tools\doom-meter-setup.exe install    # 交互选择 Trae CN / Trae（国际版）/ DeepSeek Harness / 三个全装
-tools\doom-meter-setup.exe install --agent dsh       # 跳过询问，直接装到 DeepSeek Harness
-tools\doom-meter-setup.exe status     # 只读检查三个客户端的配置
-tools\doom-meter-setup.exe launch     # 启动挂件（需已有 app-rust\target\release\doom-meter.exe）
-tools\doom-meter-setup.exe stop       # 结束本项目启动的挂件
-tools\doom-meter-setup.exe uninstall  # 移除三个客户端的配置与脚本
+.\doom-meter-setup.exe install    # 交互选择 Trae CN / Trae（国际版）/ DeepSeek Harness / 三个全装
+.\doom-meter-setup.exe install --agent dsh       # 跳过询问，直接装到 DeepSeek Harness
+.\doom-meter-setup.exe status     # 只读检查三个客户端的配置
+.\doom-meter-setup.exe launch     # 启动挂件（需已有 app-rust\target\release\doom-meter.exe）
+.\doom-meter-setup.exe stop       # 结束本项目启动的挂件
+.\doom-meter-setup.exe uninstall  # 移除三个客户端的配置与脚本
 ```
 
 - 图形界面里三张卡片独立勾选，卡片上直接显示该客户端是否已检测到、MCP 与 Hook 是否已装；项目路径默认自动定位，也可手动填或点「自动检测路径」。
@@ -129,6 +133,16 @@ cd tools\doom-meter-setup
 cargo build --release
 copy target\release\doom-meter-setup.exe ..\
 copy target\release\doom-meter-setup-gui.exe ..\
+```
+
+可执行文件不入库（`.gitignore` 已排除 `*.exe`），发布时作为 Release 附件上传：
+
+```powershell
+gh release create v0.1.0 `
+  app-rust\target\release\doom-meter.exe `
+  tools\doom-meter-setup.exe `
+  tools\doom-meter-setup-gui.exe `
+  --title "v0.1.0" --notes "预编译挂件与安装器"
 ```
 
 ## 数据目录
@@ -175,7 +189,10 @@ scripts/mood-hook.mjs   # Trae Hook 脚本，由安装器内嵌后写到各客�
 
 ## 设计文档
 
-需求、功能、方案、系统、交互、UI、代码、任务与测试设计均在 `docs/` 下，编码按 `docs/task-plans/` 四阶段推进。交互设计的 FB-001～FB-018 反馈在 `docs/design/interaction-design-20261202-doom-meter.md` §6.4 有实现对照表。
+需求、功能、方案、系统、交互、UI、代码、任务与测试设计均在 `docs/` 下，编码按 `docs/task-plans/` 四阶段推进。
+
+- `docs/design/ui-design-*.md` 与 `docs/design/interaction-design-*.md` 已按当前 Rust 实现更新；交互设计的 FB-001～FB-018 反馈在 [interaction-design](docs/design/interaction-design-20261202-doom-meter.md) §6.4 有逐条实现对照。
+- 其余设计文档与 `docs/task-plans/` 是 Electron 阶段的历史记录，其中 `src/main`、`src/renderer`、`npm run build` 等路径与命令已随 Electron 版移除而失效，仅作设计沿革参考。
 
 ## 性能实测（本机 i7-13790F / 24 逻辑线程，2026-12-04 复测）
 

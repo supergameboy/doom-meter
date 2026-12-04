@@ -3,3 +3,6 @@ target/
 app-rust/target/
 tools/*/target/
 *.log
+*.exe
+.screenshots/
+.trae/
