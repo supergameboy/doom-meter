@@ -147,8 +147,8 @@ copy target\release\doom-meter-setup-gui.exe ..\
 
 ```powershell
 cd app-rust
-cargo test              # 127 通过 / 1 忽略（含 3 个 bin 级协议测试）
-cargo clippy --all-targets
+cargo test              # 134 通过 / 1 忽略（含 3 个 bin 级协议测试）
+cargo clippy --all-targets   # 无警告
 ```
 
 ## 目录结构
@@ -160,12 +160,12 @@ app-rust/               # 原生 Rust 版
 │   ├── state.rs        # 状态中枢、历史、步进合并、待推送事件
 │   ├── config.rs       # config/state/heartbeat 读写与校验
 │   ├── pending.rs      # 用户操作待推送队列
-│   ├── face.rs         # Doomguy 32×32 像素脸
-│   ├── paint.rs        # 软件渲染：背景缓存 + 预乘 BGRA + GDI 文字
-│   ├── window.rs       # 分层窗口、输入、动画、DPI、单实例
-│   ├── tray.rs         # 托盘图标与菜单
+│   ├── face.rs         # Doomguy 32×32 像素脸（表情、抖动、呼吸、减少动态效果开关）
+│   ├── paint.rs        # 软件渲染：屏幕容器、背景缓存、分段血条、动效图层、GDI 文字
+│   ├── window.rs       # 分层窗口、输入、动效状态机与定时器、DPI、单实例
+│   ├── tray.rs         # 托盘图标（含隐藏态红色脉冲）与菜单
 │   ├── hotkey.rs       # 全局快捷键解析与注册
-│   ├── settings.rs     # 原生快捷键设置面板
+│   ├── settings.rs     # 原生快捷键设置面板（HUD 材质）
 │   └── mcp/            # stdio 边车：三工具、等待中枢、资源订阅
 └── tests/              # （单元测试与源码同文件）
 
@@ -175,18 +175,21 @@ scripts/mood-hook.mjs   # Trae Hook 脚本，由安装器内嵌后写到各客�
 
 ## 设计文档
 
-需求、功能、方案、系统、交互、UI、代码、任务与测试设计均在 `docs/` 下，编码按 `docs/task-plans/` 四阶段推进。
+需求、功能、方案、系统、交互、UI、代码、任务与测试设计均在 `docs/` 下，编码按 `docs/task-plans/` 四阶段推进。交互设计的 FB-001～FB-018 反馈在 `docs/design/interaction-design-20261202-doom-meter.md` §6.4 有实现对照表。
 
-## 性能实测（本机 i7-13790F / 24 逻辑线程）
+## 性能实测（本机 i7-13790F / 24 逻辑线程，2026-12-04 复测）
 
-20s 空闲采样，窗口静止、无鼠标悬停：
+方法：`DOOM_METER_BOOT_TRACE` 取内部打点；`Get-Process` 采样 60s 的 `TotalProcessorTime` 增量；窗口静止、无鼠标悬停、默认冷却档位。
 
-- 启动到窗口可见：45–141ms（内部打点首帧 86–141ms；PowerShell `Start-Process` 往返会额外增加约 3s，不计入）
-- 私有内存 2.5MB / 工作集 13.4MB
-- 空闲 CPU：0.156%（按单核 100% 计）；除以 24 个逻辑处理器为 0.007%
-- 127 条单元/协议测试通过；窗口交互 17/17、托盘 9/9、MCP 17/17、数据兼容 9/9
+- 内部打点首帧绘制：50–90ms（多次启动实测；PowerShell `Start-Process` 往返会额外增加约 3s，不计入）
+- 私有内存 2.4MB / 工作集 13.4MB
+- 空闲 CPU：0.29%（按单核 100% 计）；除以 24 个逻辑处理器为 0.012%
+- 每帧渲染约 0.86ms（绘制 0.25ms + 帧哈希 0.09ms + `UpdateLayeredWindow` 0.51ms），呼吸驱动约 2.8 帧/秒
+- 134 条单元/协议测试通过；clippy 无警告
 
 ## 已知限制
 
 - 高 DPI 下按 DPI 缩放窗口与画面，命中区使用逻辑坐标；设置面板按父窗口 DPI 等比缩放。
 - 托盘菜单的实际手动点击建议在目标机器上再确认一次；菜单项与命令路由已由消息级测试覆盖。
+- 系统开启「减少动态效果」时，会关闭脸部抖动、跨档脉冲、爆发光晕、受击闪红与扫描线；淡入淡出、表情切换与滑条补间保留。
+- 首次启动引导文案（FB-015）与落盘失败的托盘气泡（FB-011）尚未实现，详见交互设计 §6.4。

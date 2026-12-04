@@ -13,10 +13,10 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint,
-    FillRect, GetMonitorInfoW, GetStockObject, InvalidateRect, LineTo, MonitorFromWindow, MoveToEx,
-    Rectangle, SelectObject, SetBkMode, SetMapMode, SetTextColor, SetViewportExtEx, SetWindowExtEx,
-    TextOutW, DRAW_TEXT_FORMAT, HGDIOBJ, MM_ANISOTROPIC, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-    NULL_BRUSH, PAINTSTRUCT, PS_SOLID, TRANSPARENT,
+    FillRect, GetMonitorInfoW, GetStockObject, InvalidateRect, MonitorFromWindow, Rectangle,
+    SelectObject, SetBkMode, SetMapMode, SetTextColor, SetViewportExtEx, SetWindowExtEx,
+    DRAW_TEXT_FORMAT, HGDIOBJ, MM_ANISOTROPIC, MONITORINFO, MONITOR_DEFAULTTONEAREST, NULL_BRUSH,
+    PAINTSTRUCT, PS_SOLID, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_DISABLED, ODS_FOCUS, ODS_SELECTED};
@@ -57,6 +57,12 @@ const BONE: COLORREF = COLORREF(0x00B8_CFD8);
 const BONE_DIM: COLORREF = COLORREF(0x0083_949B);
 const FOCUS: COLORREF = COLORREF(0x00C9_E6F2);
 const ERROR_TEXT: COLORREF = COLORREF(0x006B_7AFF);
+const INK: COLORREF = COLORREF(0x0000_0000);
+const RIVET: COLORREF = COLORREF(0x004A_4A4A);
+const RIVET_HI: COLORREF = COLORREF(0x007C_7C7C);
+const RIVET_LO: COLORREF = COLORREF(0x0024_2424);
+const BLOOD_HI: COLORREF = COLORREF(0x002F_3AE0);
+const SCAN: COLORREF = COLORREF(0x0012_1212);
 
 struct State {
     hwnd: HWND,
@@ -523,6 +529,119 @@ fn accelerator_from_key(vk: u32) -> Option<String> {
     Some(parts.join("+"))
 }
 
+/// 逻辑矩形填充
+fn fill(hdc: windows::Win32::Graphics::Gdi::HDC, rect: RECT, color: COLORREF) {
+    unsafe {
+        let brush = CreateSolidBrush(color);
+        let _ = FillRect(hdc, &rect, brush);
+        let _ = DeleteObject(HGDIOBJ(brush.0));
+    }
+}
+
+/// 1px 描边
+fn outline(hdc: windows::Win32::Graphics::Gdi::HDC, rect: RECT, color: COLORREF) {
+    unsafe {
+        let pen = CreatePen(PS_SOLID, 1, color);
+        let old_pen = SelectObject(hdc, HGDIOBJ(pen.0));
+        let old_brush = SelectObject(hdc, HGDIOBJ(GetStockObject(NULL_BRUSH).0));
+        let _ = Rectangle(hdc, rect.left, rect.top, rect.right, rect.bottom);
+        let _ = SelectObject(hdc, old_brush);
+        let _ = SelectObject(hdc, old_pen);
+        let _ = DeleteObject(HGDIOBJ(pen.0));
+    }
+}
+
+/// 两个颜色按比例混合
+fn mix_color(from: COLORREF, to: COLORREF, t: f32) -> COLORREF {
+    let channel = |shift: u32| -> u32 {
+        let a = (from.0 >> shift) & 0xff;
+        let b = (to.0 >> shift) & 0xff;
+        (a as f32 + (b as f32 - a as f32) * t).round().clamp(0.0, 255.0) as u32
+    };
+    COLORREF(channel(0) | (channel(8) << 8) | (channel(16) << 16))
+}
+
+/// 圆头铆钉：左上高光、右下暗边
+fn rivet(hdc: windows::Win32::Graphics::Gdi::HDC, x: i32, y: i32) {
+    fill(
+        hdc,
+        RECT {
+            left: x,
+            top: y + 1,
+            right: x + 4,
+            bottom: y + 3,
+        },
+        RIVET,
+    );
+    fill(
+        hdc,
+        RECT {
+            left: x + 1,
+            top: y,
+            right: x + 3,
+            bottom: y + 4,
+        },
+        RIVET,
+    );
+    fill(
+        hdc,
+        RECT {
+            left: x + 1,
+            top: y + 1,
+            right: x + 2,
+            bottom: y + 2,
+        },
+        RIVET_HI,
+    );
+    fill(
+        hdc,
+        RECT {
+            left: x + 2,
+            top: y + 2,
+            right: x + 3,
+            bottom: y + 3,
+        },
+        RIVET_LO,
+    );
+}
+
+/// 画一行文字（逻辑坐标，随映射等比缩放）
+#[allow(clippy::too_many_arguments)]
+fn text(
+    hdc: windows::Win32::Graphics::Gdi::HDC,
+    value: &str,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    size: i32,
+    weight: i32,
+    face: PCWSTR,
+    color: COLORREF,
+    center: bool,
+) {
+    unsafe {
+        let font = CreateFontW(-size, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, face);
+        let old = SelectObject(hdc, HGDIOBJ(font.0));
+        let _ = SetBkMode(hdc, TRANSPARENT);
+        let _ = SetTextColor(hdc, color);
+        let mut wide: Vec<u16> = value.encode_utf16().collect();
+        let mut rect = RECT {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        let mut flags = 0x0020 | 0x0004 | 0x0800; // SINGLELINE | VCENTER | NOPREFIX
+        if center {
+            flags |= 0x0001; // CENTER
+        }
+        let _ = DrawTextW(hdc, &mut wide, &mut rect, DRAW_TEXT_FORMAT(flags));
+        let _ = SelectObject(hdc, old);
+        let _ = DeleteObject(HGDIOBJ(font.0));
+    }
+}
+
 fn paint(hwnd: HWND, hdc: windows::Win32::Graphics::Gdi::HDC, _scale: f32) {
     unsafe {
         // 逻辑坐标固定 320×200，按客户区实际像素等比缩放（高 DPI 下不缩小）
@@ -534,90 +653,205 @@ fn paint(hwnd: HWND, hdc: windows::Win32::Graphics::Gdi::HDC, _scale: f32) {
         let _ = SetWindowExtEx(hdc, WIDTH, HEIGHT, None);
         let _ = SetViewportExtEx(hdc, viewport_w, viewport_h, None);
 
-        let rect = RECT {
-            left: 0,
-            top: 0,
-            right: WIDTH,
-            bottom: HEIGHT,
-        };
-        let brush = CreateSolidBrush(BG_PANEL);
-        let _ = FillRect(hdc, &rect, brush);
-        let _ = DeleteObject(HGDIOBJ(brush.0));
+        // 外框斜面：左上亮、右下暗
+        fill(
+            hdc,
+            RECT {
+                left: 0,
+                top: 0,
+                right: WIDTH,
+                bottom: HEIGHT,
+            },
+            BG_DEEP,
+        );
+        fill(
+            hdc,
+            RECT {
+                left: 0,
+                top: 0,
+                right: WIDTH,
+                bottom: 2,
+            },
+            METAL_HI,
+        );
+        fill(
+            hdc,
+            RECT {
+                left: 0,
+                top: 0,
+                right: 2,
+                bottom: HEIGHT,
+            },
+            METAL_HI,
+        );
+        fill(
+            hdc,
+            RECT {
+                left: 0,
+                top: HEIGHT - 2,
+                right: WIDTH,
+                bottom: HEIGHT,
+            },
+            METAL_1,
+        );
+        fill(
+            hdc,
+            RECT {
+                left: WIDTH - 2,
+                top: 0,
+                right: WIDTH,
+                bottom: HEIGHT,
+            },
+            METAL_1,
+        );
+        fill(
+            hdc,
+            RECT {
+                left: 2,
+                top: 2,
+                right: WIDTH - 2,
+                bottom: HEIGHT - 2,
+            },
+            BG_PANEL,
+        );
 
-        let _ = SetBkMode(hdc, TRANSPARENT);
+        // 顶部微亮带：光从左上来
+        for (band, ratio) in [(0, 0.35f32), (1, 0.2), (2, 0.1)] {
+            let top = 3 + band * 14;
+            fill(
+                hdc,
+                RECT {
+                    left: 3,
+                    top,
+                    right: WIDTH - 3,
+                    bottom: top + 14,
+                },
+                mix_color(BG_PANEL, METAL_2, ratio),
+            );
+        }
 
-        let title_font = CreateFontW(
-            -13,
-            0,
-            0,
-            0,
+        // 扫描线：每 3px 一条极淡暗线
+        let mut y = 4;
+        while y < HEIGHT - 3 {
+            fill(
+                hdc,
+                RECT {
+                    left: 3,
+                    top: y,
+                    right: WIDTH - 3,
+                    bottom: y + 1,
+                },
+                SCAN,
+            );
+            y += 3;
+        }
+
+        outline(
+            hdc,
+            RECT {
+                left: 2,
+                top: 2,
+                right: WIDTH - 2,
+                bottom: HEIGHT - 2,
+            },
+            INK,
+        );
+
+        // 标题 + 血色强调线 + 提示
+        text(
+            hdc,
+            "快捷键设置",
+            20,
+            10,
+            200,
+            20,
+            13,
             600,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            5,
-            0,
             w!("Microsoft YaHei UI"),
+            BONE,
+            false,
         );
-        let old = SelectObject(hdc, HGDIOBJ(title_font.0));
-        let _ = SetTextColor(hdc, BONE);
-        let title: Vec<u16> = "快捷键设置"
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
-        let _ = TextOutW(hdc, 20, 14, &title);
-        let _ = SelectObject(hdc, old);
-        let _ = DeleteObject(HGDIOBJ(title_font.0));
-
-        let hint_font = CreateFontW(
-            -12,
-            0,
-            0,
-            0,
+        fill(
+            hdc,
+            RECT {
+                left: 20,
+                top: 31,
+                right: 56,
+                bottom: 32,
+            },
+            BLOOD_HI,
+        );
+        text(
+            hdc,
+            "按下一个组合键，需包含至少一个修饰键",
+            20,
+            36,
+            280,
+            18,
+            12,
             400,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            5,
-            0,
             w!("Microsoft YaHei UI"),
+            BONE_DIM,
+            false,
         );
-        let old = SelectObject(hdc, HGDIOBJ(hint_font.0));
-        let _ = SetTextColor(hdc, BONE_DIM);
-        let hint: Vec<u16> = "按下一个组合键，需包含至少一个修饰键"
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
-        let _ = TextOutW(hdc, 20, 36, &hint);
-        let _ = SelectObject(hdc, old);
-        let _ = DeleteObject(HGDIOBJ(hint_font.0));
 
-        // 捕获框：深色底 + 虚线/实线边框 + 居中的当前值
+        // 捕获框：凹陷槽 + 居中当前值；捕获中加焦点描边
         let capturing =
             STATE.with(|cell| cell.borrow().as_ref().map(|s| s.capturing).unwrap_or(false));
-        let capture_bg = CreateSolidBrush(BG_DEEP);
-        let _ = FillRect(hdc, &CAPTURE_RECT, capture_bg);
-        let _ = DeleteObject(HGDIOBJ(capture_bg.0));
-        let border_color = if capturing { FOCUS } else { METAL_2 };
-        let pen = CreatePen(PS_SOLID, 1, border_color);
-        let old_pen = SelectObject(hdc, HGDIOBJ(pen.0));
-        let old_brush = SelectObject(hdc, HGDIOBJ(GetStockObject(NULL_BRUSH).0));
-        let _ = Rectangle(
+        let box_rect = CAPTURE_RECT;
+        fill(hdc, box_rect, BG_DEEP);
+        fill(
             hdc,
-            CAPTURE_RECT.left,
-            CAPTURE_RECT.top,
-            CAPTURE_RECT.right,
-            CAPTURE_RECT.bottom,
+            RECT {
+                left: box_rect.left,
+                top: box_rect.top,
+                right: box_rect.right,
+                bottom: box_rect.top + 1,
+            },
+            INK,
         );
-        let _ = SelectObject(hdc, old_brush);
-        let _ = SelectObject(hdc, old_pen);
-        let _ = DeleteObject(HGDIOBJ(pen.0));
+        fill(
+            hdc,
+            RECT {
+                left: box_rect.left,
+                top: box_rect.top,
+                right: box_rect.left + 1,
+                bottom: box_rect.bottom,
+            },
+            INK,
+        );
+        fill(
+            hdc,
+            RECT {
+                left: box_rect.left,
+                top: box_rect.bottom - 1,
+                right: box_rect.right,
+                bottom: box_rect.bottom,
+            },
+            METAL_2,
+        );
+        fill(
+            hdc,
+            RECT {
+                left: box_rect.right - 1,
+                top: box_rect.top,
+                right: box_rect.right,
+                bottom: box_rect.bottom,
+            },
+            METAL_2,
+        );
+        if capturing {
+            outline(
+                hdc,
+                RECT {
+                    left: box_rect.left - 1,
+                    top: box_rect.top - 1,
+                    right: box_rect.right + 1,
+                    bottom: box_rect.bottom + 1,
+                },
+                FOCUS,
+            );
+        }
 
         let capture_text = STATE.with(|cell| {
             cell.borrow()
@@ -634,19 +868,19 @@ fn paint(hwnd: HWND, hdc: windows::Win32::Graphics::Gdi::HDC, _scale: f32) {
                 })
                 .unwrap_or_default()
         });
-        let mono = CreateFontW(-13, 0, 0, 0, 500, 0, 0, 0, 1, 0, 0, 5, 0, w!("Consolas"));
-        let old = SelectObject(hdc, HGDIOBJ(mono.0));
-        let _ = SetTextColor(hdc, if capturing { BONE_DIM } else { BONE });
-        let mut wide: Vec<u16> = capture_text.encode_utf16().collect();
-        let mut text_rect = CAPTURE_RECT;
-        let _ = DrawTextW(
+        text(
             hdc,
-            &mut wide,
-            &mut text_rect,
-            DRAW_TEXT_FORMAT(0x0001 | 0x0004 | 0x0020 | 0x0800),
+            &capture_text,
+            box_rect.left + 8,
+            box_rect.top,
+            box_rect.right - box_rect.left - 16,
+            box_rect.bottom - box_rect.top,
+            13,
+            500,
+            w!("Consolas"),
+            if capturing { BONE_DIM } else { BONE },
+            true,
         );
-        let _ = SelectObject(hdc, old);
-        let _ = DeleteObject(HGDIOBJ(mono.0));
 
         let error = STATE.with(|cell| {
             cell.borrow()
@@ -655,57 +889,43 @@ fn paint(hwnd: HWND, hdc: windows::Win32::Graphics::Gdi::HDC, _scale: f32) {
                 .unwrap_or_default()
         });
         if !error.is_empty() {
-            let _ = SetTextColor(hdc, ERROR_TEXT);
-            let font = CreateFontW(
-                -12,
-                0,
-                0,
-                0,
-                400,
-                0,
-                0,
-                0,
-                1,
-                0,
-                0,
-                5,
-                0,
-                w!("Microsoft YaHei UI"),
-            );
-            let old = SelectObject(hdc, HGDIOBJ(font.0));
-            let mut wide: Vec<u16> = error.encode_utf16().collect();
-            let mut error_rect = RECT {
-                left: 20,
-                top: 106,
-                right: 300,
-                bottom: 150,
-            };
-            let _ = DrawTextW(
+            text(
                 hdc,
-                &mut wide,
-                &mut error_rect,
-                DRAW_TEXT_FORMAT(0x0020 | 0x0004 | 0x0800), // VCENTER | WORDBREAK | NOPREFIX
+                &error,
+                20,
+                106,
+                280,
+                20,
+                12,
+                400,
+                w!("Microsoft YaHei UI"),
+                ERROR_TEXT,
+                false,
             );
-            let _ = SelectObject(hdc, old);
-            let _ = DeleteObject(HGDIOBJ(font.0));
         }
+
+        text(
+            hdc,
+            "Esc 取消",
+            20,
+            160,
+            120,
+            18,
+            11,
+            400,
+            w!("Microsoft YaHei UI"),
+            BONE_DIM,
+            false,
+        );
 
         // 四角铆钉
         for (x, y) in [
-            (4, 4),
-            (WIDTH - 8, 4),
-            (4, HEIGHT - 8),
-            (WIDTH - 8, HEIGHT - 8),
+            (5, 5),
+            (WIDTH - 9, 5),
+            (5, HEIGHT - 9),
+            (WIDTH - 9, HEIGHT - 9),
         ] {
-            let brush = CreateSolidBrush(METAL_HI);
-            let dot = RECT {
-                left: x,
-                top: y,
-                right: x + 4,
-                bottom: y + 4,
-            };
-            let _ = FillRect(hdc, &dot, brush);
-            let _ = DeleteObject(HGDIOBJ(brush.0));
+            rivet(hdc, x, y);
         }
     }
 }
@@ -717,55 +937,77 @@ fn draw_button(dis: &DRAWITEMSTRUCT) {
         let rect = dis.rcItem;
         let selected = (dis.itemState.0 & ODS_SELECTED.0) != 0;
         let disabled = (dis.itemState.0 & ODS_DISABLED.0) != 0;
-        let background = if selected { METAL_2 } else { METAL_1 };
-        let brush = CreateSolidBrush(background);
-        let _ = FillRect(hdc, &rect, brush);
-        let _ = DeleteObject(HGDIOBJ(brush.0));
+        let focused = (dis.itemState.0 & ODS_FOCUS.0) != 0 && !disabled;
 
-        let pen_hi = CreatePen(PS_SOLID, 1, METAL_HI);
-        let pen_ink = CreatePen(PS_SOLID, 1, BG_DEEP);
-        let old = SelectObject(hdc, HGDIOBJ(pen_hi.0));
-        let _ = MoveToEx(hdc, rect.left, rect.top, None);
-        let _ = LineTo(hdc, rect.right, rect.top);
-        let _ = MoveToEx(hdc, rect.left, rect.top, None);
-        let _ = LineTo(hdc, rect.left, rect.bottom);
-        let _ = SelectObject(hdc, old);
-        let old = SelectObject(hdc, HGDIOBJ(pen_ink.0));
-        let _ = MoveToEx(hdc, rect.left, rect.bottom - 1, None);
-        let _ = LineTo(hdc, rect.right, rect.bottom - 1);
-        let _ = MoveToEx(hdc, rect.right - 1, rect.top, None);
-        let _ = LineTo(hdc, rect.right - 1, rect.bottom);
-        let _ = SelectObject(hdc, old);
-        let _ = DeleteObject(HGDIOBJ(pen_hi.0));
-        let _ = DeleteObject(HGDIOBJ(pen_ink.0));
-
-        let text = match dis.CtlID as i32 {
-            CAPTURE_ID => STATE.with(|cell| {
-                cell.borrow()
-                    .as_ref()
-                    .map(|state| {
-                        if state.capturing {
-                            "等待输入…".to_string()
-                        } else {
-                            state
-                                .pending
-                                .clone()
-                                .unwrap_or_else(|| state.current.clone())
-                        }
-                    })
-                    .unwrap_or_default()
-            }),
-            SAVE_ID => "保存".to_string(),
-            _ => "取消".to_string(),
+        let background = if disabled {
+            mix_color(BG_PANEL, METAL_1, 0.5)
+        } else if selected {
+            METAL_2
+        } else {
+            METAL_1
         };
+        fill(hdc, rect, background);
+
+        // 斜面：常态上/左亮、下/右暗；按下时反转
+        let (hi, lo) = if selected {
+            (INK, METAL_HI)
+        } else {
+            (METAL_HI, INK)
+        };
+        fill(
+            hdc,
+            RECT {
+                left: rect.left,
+                top: rect.top,
+                right: rect.right,
+                bottom: rect.top + 1,
+            },
+            hi,
+        );
+        fill(
+            hdc,
+            RECT {
+                left: rect.left,
+                top: rect.top,
+                right: rect.left + 1,
+                bottom: rect.bottom,
+            },
+            hi,
+        );
+        fill(
+            hdc,
+            RECT {
+                left: rect.left,
+                top: rect.bottom - 1,
+                right: rect.right,
+                bottom: rect.bottom,
+            },
+            lo,
+        );
+        fill(
+            hdc,
+            RECT {
+                left: rect.right - 1,
+                top: rect.top,
+                right: rect.right,
+                bottom: rect.bottom,
+            },
+            lo,
+        );
+
+        let label = match dis.CtlID as i32 {
+            SAVE_ID => "保存",
+            _ => "取消",
+        };
+        let offset = if selected { 1 } else { 0 };
         let _ = SetBkMode(hdc, TRANSPARENT);
         let _ = SetTextColor(hdc, if disabled { BONE_DIM } else { BONE });
-        let mut wide: Vec<u16> = text.encode_utf16().collect();
+        let mut wide: Vec<u16> = label.encode_utf16().collect();
         let mut text_rect = RECT {
-            left: rect.left + 4,
-            top: rect.top,
-            right: rect.right - 4,
-            bottom: rect.bottom,
+            left: rect.left + 4 + offset,
+            top: rect.top + offset,
+            right: rect.right - 4 + offset,
+            bottom: rect.bottom + offset,
         };
         let _ = DrawTextW(
             hdc,
@@ -774,20 +1016,17 @@ fn draw_button(dis: &DRAWITEMSTRUCT) {
             DRAW_TEXT_FORMAT(0x0001 | 0x0004 | 0x0020 | 0x0800),
         );
 
-        if (dis.itemState.0 & ODS_FOCUS.0) != 0 && !disabled {
-            let focus = RECT {
-                left: rect.left + 2,
-                top: rect.top + 2,
-                right: rect.right - 2,
-                bottom: rect.bottom - 2,
-            };
-            let pen = CreatePen(PS_SOLID, 1, FOCUS);
-            let old = SelectObject(hdc, HGDIOBJ(pen.0));
-            let old_brush = SelectObject(hdc, HGDIOBJ(GetStockObject(NULL_BRUSH).0));
-            let _ = Rectangle(hdc, focus.left, focus.top, focus.right, focus.bottom);
-            let _ = SelectObject(hdc, old_brush);
-            let _ = SelectObject(hdc, old);
-            let _ = DeleteObject(HGDIOBJ(pen.0));
+        if focused {
+            outline(
+                hdc,
+                RECT {
+                    left: rect.left + 2,
+                    top: rect.top + 2,
+                    right: rect.right - 2,
+                    bottom: rect.bottom - 2,
+                },
+                FOCUS,
+            );
         }
     }
 }

@@ -555,9 +555,29 @@ fn shake_offset(params: &FaceParams, time_ms: u64, tier_progress: f32) -> (i32, 
 /// 呼吸与抖动的整数位移。画面只由这三个值决定动画部分，
 /// 调用方可用它做“场景是否变化”的判断，避免无效重绘。
 pub fn motion_offsets(tier: Tier, time_ms: u64, tier_progress: f32) -> (i32, i32, i32) {
+    motion_offsets_with(tier, time_ms, tier_progress, Motion::Full)
+}
+
+/// 动效开关：系统开启「减少动态效果」时只关抖动，呼吸与表情照常。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Motion {
+    Full,
+    NoShake,
+}
+
+/// 同 [`motion_offsets`]，可按 `Motion` 关掉抖动。
+pub fn motion_offsets_with(
+    tier: Tier,
+    time_ms: u64,
+    tier_progress: f32,
+    motion: Motion,
+) -> (i32, i32, i32) {
     let params = params(tier);
     let breath = breath_offset(&params, time_ms);
-    let (shake_x, shake_y) = shake_offset(&params, time_ms, tier_progress);
+    let (shake_x, shake_y) = match motion {
+        Motion::Full => shake_offset(&params, time_ms, tier_progress),
+        Motion::NoShake => (0, 0),
+    };
     (breath, shake_x, shake_y)
 }
 
@@ -580,9 +600,20 @@ pub fn render_with_progress(
     blink: bool,
     tier_progress: f32,
 ) -> [u8; GRID_LEN] {
+    render_with_motion(tier, time_ms, blink, tier_progress, Motion::Full)
+}
+
+/// 同 [`render_with_progress`]，额外按 `Motion` 决定是否抖动。
+pub fn render_with_motion(
+    tier: Tier,
+    time_ms: u64,
+    blink: bool,
+    tier_progress: f32,
+    motion: Motion,
+) -> [u8; GRID_LEN] {
     let params = params(tier);
-    let (shake_x, shake_y) = shake_offset(&params, time_ms, tier_progress);
-    let offset_y = shake_y + breath_offset(&params, time_ms);
+    let (breath, shake_x, shake_y) = motion_offsets_with(tier, time_ms, tier_progress, motion);
+    let offset_y = shake_y + breath;
 
     let mut grid = [TRANSPARENT; GRID_LEN];
     let base = build_base(tier);

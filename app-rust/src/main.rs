@@ -6,10 +6,10 @@ mod tray;
 mod window;
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, LPARAM, WPARAM};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, SetForegroundWindow, ShowWindow, SW_SHOW,
+    FindWindowW, PostMessageW, SetForegroundWindow, ShowWindow, SW_SHOW,
 };
 
 fn main() {
@@ -25,6 +25,8 @@ fn main() {
             unsafe {
                 let _ = ShowWindow(hwnd, SW_SHOW);
                 let _ = SetForegroundWindow(hwnd);
+                // 已有实例高亮脉冲（FB-012）
+                let _ = PostMessageW(hwnd, window::WM_PULSE, WPARAM(0), LPARAM(0));
             }
         }
         return;

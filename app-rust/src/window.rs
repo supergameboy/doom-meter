@@ -4,7 +4,8 @@ use std::cell::RefCell;
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
-use doom_meter::model::{self, ChangeSource, Config, DecayMode, MoodSnapshot};
+use doom_meter::face::{self, Motion};
+use doom_meter::model::{self, ChangeSource, Config, DecayMode, MoodSnapshot, Tier};
 use doom_meter::paint::{self, ViewModel};
 use doom_meter::state::MoodStore;
 use doom_meter::{config, log, pending};
@@ -34,7 +35,26 @@ use crate::tray::{self, Tray};
 
 const CLASS_NAME: PCWSTR = w!("DoomMeterRust");
 const TIMER_ID: usize = 1;
+const ANIM_TIMER_ID: usize = 2;
+const ANIM_INTERVAL_MS: u32 = 16;
 const WINDOW_TITLE: PCWSTR = w!("用户彻底怒了");
+
+/// 二次启动时通知已有实例「高亮脉冲」
+pub const WM_PULSE: u32 = WM_APP + 2;
+
+// 动效时长（毫秒），与 interaction-design 的 FB-001～FB-018 对齐
+const HOVER_IN_MS: u64 = 200;
+const HOVER_OUT_MS: u64 = 300;
+const HIT_MS: u64 = 120;
+const TIER_FLASH_MS: u64 = 150;
+const BURST_MS: u64 = 300;
+const RELAX_MS: u64 = 400;
+const SETTLE_MS: u64 = 200;
+const BOUNCE_MS: u64 = 80;
+const DISSOLVE_MS: u64 = 150;
+const FADE_MS: u64 = 150;
+const TRAY_PULSE_MS: u64 = 300;
+const BURST_TWEEN_MS: u64 = 200;
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -94,12 +114,6 @@ impl Dib {
         }
     }
 
-    fn clear(&self) {
-        unsafe {
-            std::ptr::write_bytes(self.bits, 0, (self.width * self.height * 4) as usize);
-        }
-    }
-
     fn buffer(&mut self) -> &mut [u8] {
         unsafe {
             std::slice::from_raw_parts_mut(self.bits, (self.width * self.height * 4) as usize)
@@ -121,6 +135,134 @@ struct Toast {
     text: String,
     error: bool,
     until: Instant,
+}
+
+/// 显示值补间：滑条与数字从旧值滚到新值
+struct Tween {
+    from: i32,
+    to: i32,
+    start: Instant,
+    ms: u64,
+}
+
+/// 动效状态：一次性效果记起点，结束即清；底栏与淡入淡出记起止值
+#[derive(Default)]
+struct Fx {
+    hover_from: f32,
+    hover_to: f32,
+    hover_start: Option<Instant>,
+    hover_ms: u64,
+    tween: Option<Tween>,
+    hit_at: Option<Instant>,
+    tier_flash_at: Option<Instant>,
+    burst_at: Option<Instant>,
+    relax_at: Option<Instant>,
+    settle_at: Option<Instant>,
+    bounce_at: Option<Instant>,
+    dissolve_at: Option<Instant>,
+    tray_pulse_until: Option<Instant>,
+    fade_from: f32,
+    fade_to: f32,
+    fade_start: Option<Instant>,
+    fade_ms: u64,
+}
+
+impl Fx {
+    /// 一次性效果进度：未触发或已结束都是 1
+    fn progress(at: Option<Instant>, ms: u64) -> f32 {
+        match at {
+            Some(start) => {
+                let elapsed = start.elapsed().as_secs_f32() * 1000.0;
+                (elapsed / ms.max(1) as f32).clamp(0.0, 1.0)
+            }
+            None => 1.0,
+        }
+    }
+
+    fn lerp(from: f32, to: f32, start: Option<Instant>, ms: u64) -> f32 {
+        match start {
+            Some(start) => {
+                let p = (start.elapsed().as_secs_f32() * 1000.0 / ms.max(1) as f32).clamp(0.0, 1.0);
+                from + (to - from) * p
+            }
+            None => to,
+        }
+    }
+
+    fn hover(&self) -> f32 {
+        Self::lerp(self.hover_from, self.hover_to, self.hover_start, self.hover_ms)
+    }
+
+    fn fade(&self) -> f32 {
+        Self::lerp(self.fade_from, self.fade_to, self.fade_start, self.fade_ms)
+    }
+
+    /// 显示用怒气值：补间中取插值，否则取存储值
+    fn display_anger(&self, stored: i32) -> i32 {
+        match &self.tween {
+            Some(tween) => {
+                let p = (tween.start.elapsed().as_secs_f32() * 1000.0 / tween.ms.max(1) as f32)
+                    .clamp(0.0, 1.0);
+                let eased = 1.0 - (1.0 - p) * (1.0 - p);
+                (tween.from as f32 + (tween.to - tween.from) as f32 * eased).round() as i32
+            }
+            None => stored,
+        }
+    }
+
+    fn active(&self) -> bool {
+        self.hover_start.is_some()
+            || self.tween.is_some()
+            || self.hit_at.is_some()
+            || self.tier_flash_at.is_some()
+            || self.burst_at.is_some()
+            || self.relax_at.is_some()
+            || self.settle_at.is_some()
+            || self.bounce_at.is_some()
+            || self.dissolve_at.is_some()
+            || self.fade_start.is_some()
+            || self.tray_pulse_until.is_some()
+    }
+
+    /// 清掉已结束的动效
+    fn expire(&mut self, now: Instant) {
+        let done = |at: &mut Option<Instant>, ms: u64| {
+            if let Some(start) = *at {
+                if now.duration_since(start) >= Duration::from_millis(ms) {
+                    *at = None;
+                }
+            }
+        };
+        done(&mut self.hit_at, HIT_MS);
+        done(&mut self.tier_flash_at, TIER_FLASH_MS);
+        done(&mut self.burst_at, BURST_MS);
+        done(&mut self.relax_at, RELAX_MS);
+        done(&mut self.settle_at, SETTLE_MS);
+        done(&mut self.bounce_at, BOUNCE_MS);
+        done(&mut self.dissolve_at, DISSOLVE_MS);
+        if let Some(tween) = &self.tween {
+            if now.duration_since(tween.start) >= Duration::from_millis(tween.ms) {
+                self.tween = None;
+            }
+        }
+        if let Some(start) = self.hover_start {
+            if now.duration_since(start) >= Duration::from_millis(self.hover_ms) {
+                self.hover_start = None;
+                self.hover_from = self.hover_to;
+            }
+        }
+        if let Some(start) = self.fade_start {
+            if now.duration_since(start) >= Duration::from_millis(self.fade_ms) {
+                self.fade_start = None;
+                self.fade_from = self.fade_to;
+            }
+        }
+        if let Some(until) = self.tray_pulse_until {
+            if now >= until {
+                self.tray_pulse_until = None;
+            }
+        }
+    }
 }
 
 struct App {
@@ -153,6 +295,14 @@ struct App {
     visible: bool,
     rng: u64,
     last_tray_tip: String,
+    fx: Fx,
+    anim_timer_on: bool,
+    reduced_motion: bool,
+    last_grid: [u8; face::GRID_LEN],
+    prev_grid: [u8; face::GRID_LEN],
+    has_prev_grid: bool,
+    last_tier: Tier,
+    hide_when_faded: bool,
 }
 
 impl App {
@@ -170,6 +320,94 @@ impl App {
 
     fn pin(&mut self) {
         self.pin_until = Some(Instant::now() + Duration::from_millis(1500));
+    }
+
+    /// 底栏浮出/收起：200ms 浮出、300ms 收起
+    fn sync_hover(&mut self) {
+        let target = if self.hover_bar_visible() { 1.0 } else { 0.0 };
+        if (self.fx.hover_to - target).abs() < f32::EPSILON {
+            return;
+        }
+        self.fx.hover_from = self.fx.hover();
+        self.fx.hover_to = target;
+        self.fx.hover_ms = if target > 0.5 { HOVER_IN_MS } else { HOVER_OUT_MS };
+        self.fx.hover_start = Some(Instant::now());
+        self.kick_anim();
+    }
+
+    fn start_fade(&mut self, to: f32) {
+        self.fx.fade_from = self.fx.fade();
+        self.fx.fade_to = to;
+        self.fx.fade_ms = FADE_MS;
+        self.fx.fade_start = Some(Instant::now());
+        self.kick_anim();
+    }
+
+    /// 动效期间把定时器提到 16ms，结束后退回 100ms
+    fn kick_anim(&mut self) {
+        self.invalidate();
+        if !self.anim_timer_on {
+            unsafe {
+                let _ = SetTimer(self.hwnd, ANIM_TIMER_ID, ANIM_INTERVAL_MS, None);
+            }
+            self.anim_timer_on = true;
+        }
+    }
+
+    fn stop_anim(&mut self) {
+        if self.anim_timer_on {
+            unsafe {
+                let _ = KillTimer(self.hwnd, ANIM_TIMER_ID);
+            }
+            self.anim_timer_on = false;
+        }
+    }
+
+    fn trigger_hit(&mut self) {
+        self.fx.hit_at = Some(Instant::now());
+        self.kick_anim();
+    }
+
+    fn trigger_burst(&mut self) {
+        self.fx.burst_at = Some(Instant::now());
+        self.kick_anim();
+    }
+
+    fn trigger_bounce(&mut self) {
+        self.fx.bounce_at = Some(Instant::now());
+        self.kick_anim();
+    }
+
+    /// 单实例唤起：高亮脉冲 + 底栏浮出
+    fn trigger_pulse(&mut self) {
+        self.fx.tier_flash_at = Some(Instant::now());
+        self.pin();
+        self.kick_anim();
+    }
+
+    fn start_tween(&mut self, from: i32, to: i32, ms: u64) {
+        if from == to {
+            return;
+        }
+        self.fx.tween = Some(Tween {
+            from,
+            to,
+            start: Instant::now(),
+            ms,
+        });
+        self.kick_anim();
+    }
+
+    /// 归零：血色褪去 + 滑条落底
+    fn trigger_relax(&mut self, from: i32) {
+        self.fx.relax_at = Some(Instant::now());
+        self.start_tween(from, 0, RELAX_MS);
+    }
+
+    /// 冷却结算：滑条与数字轻微下沉
+    fn trigger_settle(&mut self, from: i32, to: i32) {
+        self.fx.settle_at = Some(Instant::now());
+        self.start_tween(from, to, SETTLE_MS);
     }
 
     fn show_toast(&mut self, text: &str, error: bool) {
@@ -238,8 +476,30 @@ impl App {
                 }
             }
         }
-        let anger = self.store.anger();
-        let tier = self.store.tier();
+        let stored = self.store.anger();
+        let anger = self.fx.display_anger(stored);
+        let tier = model::tier_of(anger);
+        if tier != self.last_tier {
+            // 跨档：保留上一帧网格做 150ms 像素溶解，并打一次屏内脉冲
+            self.prev_grid = self.last_grid;
+            self.has_prev_grid = true;
+            self.last_tier = tier;
+            self.fx.dissolve_at = Some(Instant::now());
+            self.fx.tier_flash_at = Some(Instant::now());
+            self.kick_anim();
+        }
+        let motion = if self.reduced_motion {
+            Motion::NoShake
+        } else {
+            Motion::Full
+        };
+        let grid = face::render_with_motion(
+            tier,
+            time_ms,
+            self.blink,
+            paint::tier_progress(anger, tier),
+            motion,
+        );
         let toast_text = self
             .toast
             .as_ref()
@@ -255,22 +515,35 @@ impl App {
         let view = ViewModel {
             anger,
             tier,
-            hover: self.hover_bar_visible() && toast_text.is_none(),
+            hover_progress: self.fx.hover(),
+            grip_hover: self.zone == Zone::Grip,
             dragging: self.dragging_slider,
             hover_zero: self.zone == Zone::Zero,
             thumb_hover: self.zone == Zone::Slider,
             focused: self.focused,
-            time_ms,
-            blink: self.blink,
+            grid: &grid,
             toast: toast_text.as_deref(),
             toast_error,
             scale,
+            reduced_motion: self.reduced_motion,
+            hit: Fx::progress(self.fx.hit_at, HIT_MS),
+            tier_flash: Fx::progress(self.fx.tier_flash_at, TIER_FLASH_MS),
+            burst: Fx::progress(self.fx.burst_at, BURST_MS),
+            relax: Fx::progress(self.fx.relax_at, RELAX_MS),
+            settle: Fx::progress(self.fx.settle_at, SETTLE_MS),
+            bounce: Fx::progress(self.fx.bounce_at, BOUNCE_MS),
+            dissolve: Fx::progress(self.fx.dissolve_at, DISSOLVE_MS),
+            prev_grid: if self.has_prev_grid {
+                Some(&self.prev_grid)
+            } else {
+                None
+            },
         };
 
         let Some(dib) = self.dib.as_mut() else {
             return;
         };
-        dib.clear();
+        // render 会整幅覆盖缓冲区，不需要先清零
         let dib_width = dib.width as usize;
         let dib_height = dib.height as usize;
         if let Err(error) = paint::render(
@@ -283,6 +556,7 @@ impl App {
             log::log_event("PAINT_FAILED", &error);
             return;
         }
+        self.last_grid = grid;
         if self.first_frame {
             self.first_frame = false;
             boot_trace("首帧绘制完成");
@@ -294,6 +568,7 @@ impl App {
             return;
         }
         self.last_frame_hash = hash;
+        let fade = self.fx.fade().clamp(0.0, 1.0);
         unsafe {
             let mut rect = windows::Win32::Foundation::RECT::default();
             if GetWindowRect(self.hwnd, &mut rect).is_err() {
@@ -312,7 +587,7 @@ impl App {
             let blend = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
                 BlendFlags: 0,
-                SourceConstantAlpha: 255,
+                SourceConstantAlpha: (fade * 255.0).round() as u8,
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
             let _ = UpdateLayeredWindow(
@@ -336,6 +611,25 @@ impl App {
 
     fn tick(&mut self) {
         let now = Instant::now();
+
+        // 动效收尾：清掉已结束的，底栏跟随悬停状态，托盘图标脉冲复位
+        let had_tray_pulse = self.fx.tray_pulse_until.is_some();
+        self.fx.expire(now);
+        if had_tray_pulse && self.fx.tray_pulse_until.is_none() {
+            if let Some(tray) = &mut self.tray {
+                tray.set_alert(false);
+            }
+        }
+        if self.fx.dissolve_at.is_none() {
+            self.has_prev_grid = false;
+        }
+        self.sync_hover();
+        if self.hide_when_faded && self.fx.fade_start.is_none() && self.fx.fade() <= 0.0 {
+            self.hide_when_faded = false;
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_HIDE);
+            }
+        }
 
         if let Some(deadline) = self.store.step_merge_deadline() {
             if now >= deadline {
@@ -376,9 +670,11 @@ impl App {
 
         if now >= self.next_decay_at {
             let mode = self.config.decay_mode;
+            let before = self.store.anger();
             if let Some(snapshot) = self.store.apply_decay(mode) {
                 self.persist();
                 self.update_tray_tip(&snapshot);
+                self.trigger_settle(before, snapshot.anger);
             }
             self.next_decay_at = now
                 + Duration::from_millis(if mode == DecayMode::Step {
@@ -397,13 +693,16 @@ impl App {
             self.toast = None;
         }
 
-        if self.visible {
+        if self.visible || self.fx.fade_start.is_some() {
             let now_ms = self.started_at().elapsed().as_millis() as u64;
             let key = self.scene_key(now_ms);
             if key != self.last_scene_key {
                 self.last_scene_key = key;
                 self.render_at(now_ms);
             }
+        }
+        if !self.fx.active() {
+            self.stop_anim();
         }
         self.sync_settings();
     }
@@ -424,10 +723,16 @@ impl App {
     /// 场景键：只有会改变画面的因素才参与，用于跳过呼吸停顿期的重绘。
     /// 返回 (key, 当前毫秒)；调用方复用同一个 now_ms，避免重复取时钟。
     fn scene_key(&self, now_ms: u64) -> u64 {
-        let anger = self.store.anger();
-        let tier = self.store.tier();
+        let anger = self.fx.display_anger(self.store.anger());
+        let tier = model::tier_of(anger);
         let progress = paint::tier_progress(anger, tier);
-        let (breath, shake_x, shake_y) = doom_meter::face::motion_offsets(tier, now_ms, progress);
+        let motion = if self.reduced_motion {
+            Motion::NoShake
+        } else {
+            Motion::Full
+        };
+        let (breath, shake_x, shake_y) =
+            face::motion_offsets_with(tier, now_ms, progress, motion);
         let mut key = 0xcbf2_9ce4_8422_2325u64;
         let mut mix = |value: u64| {
             key ^= value;
@@ -451,6 +756,11 @@ impl App {
         mix(breath as u64);
         mix(shake_x as u64);
         mix(shake_y as u64);
+        mix(self.fx.fade().to_bits() as u64);
+        if self.fx.active() {
+            // 动效期间每帧都重绘
+            mix(now_ms);
+        }
         if let Some(toast) = self.toast.as_ref() {
             if Instant::now() < toast.until {
                 mix(1);
@@ -485,6 +795,7 @@ impl App {
     }
 
     fn set_anger(&mut self, value: i32, source: ChangeSource) {
+        let before = self.store.anger();
         let snapshot = self.store.apply_change(value, source);
         if source == ChangeSource::Slider {
             // 拖动时限制落盘频率，松手时 commit_slider 会强制写一次
@@ -496,12 +807,46 @@ impl App {
             }
             self.invalidate();
         } else {
+            if snapshot.anger == before {
+                // 已在端点：只回弹，不写历史
+                self.trigger_bounce();
+            }
+            if source == ChangeSource::Click {
+                self.trigger_hit();
+            }
             self.after_change(&snapshot);
         }
     }
 
     fn step_anger(&mut self, delta: i32, source: ChangeSource) {
+        let before = self.store.anger();
         let snapshot = self.store.apply_step(delta, source);
+        if snapshot.anger == before {
+            self.trigger_bounce();
+        }
+        self.after_change(&snapshot);
+    }
+
+    /// 快捷键拉满：爆发动画 + 滑条冲顶；隐藏态只做托盘图标红色脉冲
+    fn burst_to_max(&mut self) {
+        let before = self.store.anger();
+        let snapshot = self.store.apply_change(100, ChangeSource::Hotkey);
+        self.trigger_burst();
+        self.start_tween(before, snapshot.anger, BURST_TWEEN_MS);
+        if !self.visible {
+            self.fx.tray_pulse_until = Some(Instant::now() + Duration::from_millis(TRAY_PULSE_MS));
+            if let Some(tray) = &mut self.tray {
+                tray.set_alert(true);
+            }
+        }
+        self.after_change(&snapshot);
+    }
+
+    /// 归零：血色褪去 + 滑条落底
+    fn zero(&mut self) {
+        let before = self.store.anger();
+        let snapshot = self.store.zero();
+        self.trigger_relax(before);
         self.after_change(&snapshot);
     }
 
@@ -511,23 +856,27 @@ impl App {
         if let Err(error) = config::save_config(&self.config) {
             log::log_event("CONFIG_WRITE_FAILED", &error);
         }
-        unsafe {
-            if self.visible {
+        if self.visible {
+            self.hide_when_faded = false;
+            unsafe {
                 let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
-            } else {
-                let _ = ShowWindow(self.hwnd, SW_HIDE);
             }
+            self.fx.fade_from = 0.0;
+            self.fx.fade_to = 1.0;
+            self.fx.fade_ms = FADE_MS;
+            self.fx.fade_start = Some(Instant::now());
+            self.kick_anim();
+        } else {
+            // 先淡出再隐藏
+            self.hide_when_faded = true;
+            self.start_fade(0.0);
         }
-        self.invalidate();
     }
 
     fn handle_command(&mut self, command: usize) {
         match command {
             tray::CMD_TOGGLE => self.toggle_visible(),
-            tray::CMD_ZERO => {
-                let snapshot = self.store.zero();
-                self.after_change(&snapshot);
-            }
+            tray::CMD_ZERO => self.zero(),
             tray::CMD_HOTKEY => {
                 crate::settings::show(self.hwnd, &self.config);
             }
@@ -584,11 +933,12 @@ fn loword(value: LPARAM) -> i32 {
     (value.0 as i16) as i32
 }
 
-/// 帧内容哈希（FNV-1a），用于跳过完全相同的画面上屏
+/// 帧内容哈希（FNV-1a，按 4 字节一组），用于跳过完全相同的画面上屏
 fn frame_hash(buffer: &[u8]) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    for byte in buffer {
-        hash ^= *byte as u64;
+    for chunk in buffer.chunks_exact(4) {
+        let value = u32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as u64;
+        hash ^= value;
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     hash
@@ -609,10 +959,10 @@ fn zone_at(x: f32, y: f32, hover_bar: bool) -> Zone {
     if (4.0..28.0).contains(&y) {
         return Zone::Grip;
     }
-    if (12.0..140.0).contains(&x) && (32.0..160.0).contains(&y) {
+    if (12.0..148.0).contains(&x) && (32.0..208.0).contains(&y) {
         return Zone::Face;
     }
-    if (148.0..172.0).contains(&x) && (32.0..208.0).contains(&y) {
+    if (150.0..174.0).contains(&x) && (32.0..208.0).contains(&y) {
         return Zone::Slider;
     }
     if (2.0..178.0).contains(&x) && (2.0..258.0).contains(&y) {
@@ -755,14 +1105,13 @@ unsafe extern "system" fn wndproc(
                         if next != current {
                             app.set_anger(next, ChangeSource::Click);
                         } else {
+                            // 已在 100：只播到顶反馈
+                            app.trigger_hit();
                             app.pin();
                             app.invalidate();
                         }
                     }
-                    Zone::Zero => {
-                        let snapshot = app.store.zero();
-                        app.after_change(&snapshot);
-                    }
+                    Zone::Zero => app.zero(),
                     _ => {}
                 }
             });
@@ -860,10 +1209,11 @@ unsafe extern "system" fn wndproc(
             return LRESULT(0);
         }
         WM_HOTKEY => {
-            with_app((), |app| {
-                let snapshot = app.store.apply_change(100, ChangeSource::Hotkey);
-                app.after_change(&snapshot);
-            });
+            with_app((), |app| app.burst_to_max());
+            return LRESULT(0);
+        }
+        WM_PULSE => {
+            with_app((), |app| app.trigger_pulse());
             return LRESULT(0);
         }
         WM_DPICHANGED => {
@@ -1083,6 +1433,10 @@ pub fn run() {
         } else {
             model::DECAY_TICK_MS
         };
+        let initial_tier = store.tier();
+        let initial_grid = face::render(initial_tier, 0, false);
+        let reduced_motion = system_reduced_motion();
+        let start_visible = settings.visible;
 
         APP.with(|cell| {
             *cell.borrow_mut() = Some(App {
@@ -1112,9 +1466,25 @@ pub fn run() {
                 last_scene_key: 0,
                 settings_was_open: false,
                 hotkey_ok,
-                visible: true,
+                visible: start_visible,
                 rng: 0x9E37_79B9_7F4A_7C15,
                 last_tray_tip: String::new(),
+                fx: Fx {
+                    hover_from: 0.0,
+                    hover_to: 0.0,
+                    hover_ms: HOVER_IN_MS,
+                    fade_from: 1.0,
+                    fade_to: 1.0,
+                    fade_ms: FADE_MS,
+                    ..Default::default()
+                },
+                anim_timer_on: false,
+                reduced_motion,
+                last_grid: initial_grid,
+                prev_grid: initial_grid,
+                has_prev_grid: false,
+                last_tier: initial_tier,
+                hide_when_faded: false,
             });
         });
 
@@ -1122,6 +1492,14 @@ pub fn run() {
         with_app((), |app| {
             let snapshot = app.snapshot();
             app.update_tray_tip(&snapshot);
+            if app.visible {
+                // 启动淡入
+                app.fx.fade_from = 0.0;
+                app.fx.fade_to = 1.0;
+                app.fx.fade_ms = FADE_MS;
+                app.fx.fade_start = Some(Instant::now());
+                app.kick_anim();
+            }
         });
 
         if !app_visible() {
@@ -1129,7 +1507,7 @@ pub fn run() {
         } else {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         }
-        // 100ms 一跳：呼吸/抖动都是整数像素，10fps 已足够；输入事件由消息即时处理。
+        // 100ms 一跳：呼吸/抖动都是整数像素，10fps 已足够；动效期间另有 16ms 定时器。
         let _ = SetTimer(hwnd, TIMER_ID, 100, None);
         boot_trace("窗口显示、进入消息循环");
 
@@ -1151,4 +1529,18 @@ fn app_visible() -> bool {
             .map(|app| app.visible)
             .unwrap_or(true)
     })
+}
+
+/// 系统「减少动态效果」：开启时关掉抖动、脉冲与扫描线（EX-015）
+fn system_reduced_motion() -> bool {
+    unsafe {
+        let mut enabled = windows::Win32::Foundation::BOOL::default();
+        let ok = SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some(&mut enabled as *mut _ as *mut c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        );
+        ok.is_ok() && !enabled.as_bool()
+    }
 }

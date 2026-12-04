@@ -194,7 +194,32 @@ impl App {
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(38.0, 38.0), egui::Sense::hover());
             let painter = ui.painter();
-            painter.rect_filled(rect, egui::CornerRadius::same(7), BLOOD);
+            painter.rect_filled(rect, egui::CornerRadius::same(2), BLOOD);
+            // 左上亮边、右下暗边：与挂件的金属斜面一致
+            let bevel_hi = egui::Stroke::new(1.0, ACCENT);
+            let bevel_lo = egui::Stroke::new(1.0, Color32::from_rgb(0x5a, 0x14, 0x10));
+            painter.line_segment(
+                [rect.left_top(), egui::pos2(rect.right(), rect.top())],
+                bevel_hi,
+            );
+            painter.line_segment(
+                [rect.left_top(), egui::pos2(rect.left(), rect.bottom())],
+                bevel_hi,
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(rect.left(), rect.bottom()),
+                    rect.right_bottom(),
+                ],
+                bevel_lo,
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(rect.right(), rect.top()),
+                    rect.right_bottom(),
+                ],
+                bevel_lo,
+            );
             painter.text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
@@ -567,13 +592,23 @@ fn choice_card(
         LINE
     };
     let painter = ui.painter();
-    painter.rect_filled(rect, egui::CornerRadius::same(8), fill);
+    painter.rect_filled(rect, egui::CornerRadius::same(4), fill);
     painter.rect_stroke(
         rect,
-        egui::CornerRadius::same(8),
+        egui::CornerRadius::same(4),
         egui::Stroke::new(1.0, stroke),
         egui::StrokeKind::Inside,
     );
+    if selected {
+        // 选中卡片顶部压一条血色强调线
+        painter.line_segment(
+            [
+                egui::pos2(rect.left() + 1.0, rect.top() + 1.0),
+                egui::pos2(rect.right() - 1.0, rect.top() + 1.0),
+            ],
+            egui::Stroke::new(1.0, ACCENT),
+        );
+    }
 
     let inner = rect.shrink2(egui::vec2(12.0, 8.0));
     let mut child = ui.new_child(
@@ -674,7 +709,7 @@ fn pill(ui: &mut egui::Ui, selected: bool, text: &str) -> egui::Response {
     let button = egui::Button::new(text)
         .fill(if selected { BLOOD } else { CARD })
         .stroke(egui::Stroke::new(1.0, if selected { BLOOD } else { LINE }))
-        .corner_radius(egui::CornerRadius::same(6))
+        .corner_radius(egui::CornerRadius::same(3))
         .min_size(egui::vec2(0.0, 24.0));
     ui.add(button)
 }
@@ -682,8 +717,8 @@ fn pill(ui: &mut egui::Ui, selected: bool, text: &str) -> egui::Response {
 fn primary_button(text: &str) -> egui::Button<'_> {
     egui::Button::new(RichText::new(text).size(13.5).strong().color(BONE))
         .fill(BLOOD)
-        .stroke(egui::Stroke::NONE)
-        .corner_radius(egui::CornerRadius::same(6))
+        .stroke(egui::Stroke::new(1.0, ACCENT))
+        .corner_radius(egui::CornerRadius::same(3))
         .min_size(egui::vec2(108.0, 32.0))
 }
 
@@ -691,7 +726,7 @@ fn secondary_button(text: &str) -> egui::Button<'_> {
     egui::Button::new(RichText::new(text).size(12.5).color(DIM))
         .fill(CARD)
         .stroke(egui::Stroke::new(1.0, LINE))
-        .corner_radius(egui::CornerRadius::same(6))
+        .corner_radius(egui::CornerRadius::same(3))
         .min_size(egui::vec2(84.0, 32.0))
 }
 

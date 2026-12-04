@@ -42,8 +42,8 @@ fn copy_wide<const N: usize>(target: &mut [u16; N], text: &str) {
 }
 
 /// 用像素脸生成 32×32 托盘图标。
-fn build_icon() -> HICON {
-    let grid = face::render(Tier::Calm, 0, false);
+fn build_icon(tier: Tier) -> HICON {
+    let grid = face::render(tier, 0, false);
 
     // 颜色位图：32bpp BGRA（图标不做预乘）
     let mut pixels = vec![0u8; 32 * 32 * 4];
@@ -95,11 +95,12 @@ fn build_icon() -> HICON {
 pub struct Tray {
     data: NOTIFYICONDATAW,
     icon: HICON,
+    alert_icon: Option<HICON>,
 }
 
 impl Tray {
     pub fn create(hwnd: HWND, tooltip: &str) -> Result<Self, String> {
-        let icon = build_icon();
+        let icon = build_icon(Tier::Calm);
         let mut data = NOTIFYICONDATAW {
             cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: hwnd,
@@ -113,7 +114,11 @@ impl Tray {
 
         let ok = unsafe { Shell_NotifyIconW(NIM_ADD, &data) };
         if ok.as_bool() {
-            Ok(Self { data, icon })
+            Ok(Self {
+                data,
+                icon,
+                alert_icon: None,
+            })
         } else {
             unsafe {
                 let _ = DestroyIcon(icon);
@@ -130,10 +135,27 @@ impl Tray {
         }
     }
 
+    /// 红色脉冲：隐藏态按快捷键时切到核爆脸图标，结束后切回（FB-018）
+    pub fn set_alert(&mut self, on: bool) {
+        let icon = if on {
+            *self.alert_icon.get_or_insert_with(|| build_icon(Tier::Nuclear))
+        } else {
+            self.icon
+        };
+        self.data.hIcon = icon;
+        self.data.uFlags = NIF_ICON;
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &self.data);
+        }
+    }
+
     pub fn destroy(&mut self) {
         unsafe {
             let _ = Shell_NotifyIconW(NIM_DELETE, &self.data);
             let _ = DestroyIcon(self.icon);
+            if let Some(icon) = self.alert_icon.take() {
+                let _ = DestroyIcon(icon);
+            }
         }
     }
 
